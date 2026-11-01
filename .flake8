@@ -1,0 +1,6 @@
+[flake8]
+max-line-length = 100
+exclude = .git,.venv,__pycache__,build,dist
+# E203, E701, E704: Black formats slices and one-line stubs this way.
+# S101: assert is fine (tests, invariants).
+extend-ignore = E203,E701,E704,S101

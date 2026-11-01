@@ -1,0 +1,33 @@
+# MongoDB + a lab of 500 SSH devices + the rollout.
+#   make up && make demo
+name: net_rollout
+
+x-image: &image
+  image: net_rollout:dev
+  build: .
+
+services:
+  mongo:
+    image: mongo:7
+    ports: ["27017:27017"]
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 3s
+      retries: 30
+
+  lab:
+    <<: *image
+    command: ["net_lab", "--scenario", "/app/lab/scenario.yml"]
+    environment:
+      NET_LAB_PASSWORD: ${SSH_PASSWORD:-changeme}
+
+  tools:
+    <<: *image
+    profiles: [tools]          # run on demand: docker compose run --rm tools net_rollout ...
+    environment:
+      NET_ROLLOUT_MONGO_URL: mongodb://mongo:27017
+      NET_ROLLOUT_SSH_USER: netops
+      NET_ROLLOUT_SSH_PASSWORD: ${SSH_PASSWORD:-changeme}
+    depends_on:
+      mongo: {condition: service_healthy}
+      lab: {condition: service_started}

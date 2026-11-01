@@ -1,0 +1,23 @@
+---
+# The default scenario: 500 devices, and device 341 drops its SSH session
+# halfway through the change. Inventory (net_rollout seed) and the lab both read
+# this file, so the source of truth and the "network" agree.
+devices: 500
+name_format: "dev-{:03d}"
+start_port: 10001
+junos_every: 4          # every 4th device is Junos-style (candidate + commit confirmed)
+ssh: {username: netops, password: changeme}
+ntp: 10.0.0.1
+minute_seconds: 60      # "commit confirmed 2" = 2 real minutes
+
+prefix_list: PL-EDGE
+initial_prefixes: [198.51.100.0/24, 192.0.2.0/24]                  # today's policy
+target_prefixes: [198.51.100.0/24, 203.0.113.0/24, 100.64.10.0/24]  # the new policy
+
+# Already on the new policy. A safe rollout skips them (idempotency).
+compliant: [dev-007, dev-042, dev-099, dev-250, dev-333]
+
+faults:
+  dev-120: {timeout_connects: 2}       # transient: two SSH timeouts, then fine
+  dev-217: {latency: 0.3}              # slow management plane
+  dev-341: {drop_after_lines: 1}       # drops mid-change, half applied

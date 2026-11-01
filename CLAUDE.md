@@ -1,0 +1,1 @@
+Follow the Python code rules in @docs/python-rules.md for every change in this repository.

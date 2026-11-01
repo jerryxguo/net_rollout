@@ -1,0 +1,48 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    services:
+      mongo:
+        image: mongo:7
+        ports: ["27017:27017"]
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'db.adminCommand(\"ping\").ok'"
+          --health-interval 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install locked dependencies
+        run: |
+          pip install uv==0.13.6
+          uv sync --frozen
+      - name: Lint
+        run: uv run make lint
+      - name: Unit and integration tests (real SSH lab, in process)
+        env:
+          NET_ROLLOUT_TEST_MONGO_URL: mongodb://localhost:27017
+        run: uv run pytest -m "" --cov=net_rollout --cov-report=term-missing
+      - name: Audit dependencies for known vulnerabilities
+        run: uv run pip-audit --strict --skip-editable
+
+  scenario:
+    needs: test
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: 500 devices, dev-341 drops mid-change
+        run: ./scripts/demo.sh
+      - name: Logs on failure
+        if: failure()
+        run: docker compose logs --tail 200
