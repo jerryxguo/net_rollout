@@ -10,6 +10,7 @@ import json
 import logging
 import os
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import yaml
@@ -29,7 +30,26 @@ def _store() -> MongoStore:
     )
 
 
-def _rollout(store: MongoStore, args: argparse.Namespace) -> Rollout:
+def _preflight_options(args: argparse.Namespace) -> Options:
+    """Options from the pre-flight arguments. The others keep their defaults (plan)."""
+    return Options(
+        concurrency=args.concurrency,
+        retry_attempts=args.retries + 1,  # the first try is not a retry
+        max_unreachable=args.max_unreachable,
+    )
+
+
+def _options(args: argparse.Namespace) -> Options:
+    """Options from the pre-flight and change arguments (apply, resume, rollback)."""
+    return replace(
+        _preflight_options(args),
+        canary=args.canary,
+        failure_threshold=args.failure_threshold,
+        confirm_minutes=args.confirm_minutes,
+    )
+
+
+def _rollout(store: MongoStore, options: Options) -> Rollout:
     # Credentials come from the environment, which a vault or AAP credential fills in.
     username = os.environ.get("NET_ROLLOUT_SSH_USER", "netops")
     password = os.environ.get("NET_ROLLOUT_SSH_PASSWORD")
@@ -37,15 +57,6 @@ def _rollout(store: MongoStore, args: argparse.Namespace) -> Rollout:
         raise SystemExit("set NET_ROLLOUT_SSH_PASSWORD to the devices' SSH password")
     connect_timeout = float(os.environ.get("NET_ROLLOUT_CONNECT_TIMEOUT", "3"))
     command_timeout = float(os.environ.get("NET_ROLLOUT_COMMAND_TIMEOUT", "15"))
-    options = Options(
-        concurrency=args.concurrency,
-        canary=args.canary,
-        failure_threshold=args.failure_threshold,
-        confirm_minutes=args.confirm_minutes,
-        retry_attempts=args.retries + 1,  # the first try is not a retry
-        max_unreachable=args.max_unreachable,
-        dry_run=getattr(args, "dry_run", False),
-    )
 
     def connect(device: Device) -> Session:
         return session_for(
@@ -95,12 +106,24 @@ async def cmd_seed(args: argparse.Namespace) -> int:
     return 0
 
 
-async def cmd_apply(args: argparse.Namespace) -> int:
-    """Roll a policy out, or with --dry-run (the plan command) only pre-flight it."""
+async def cmd_plan(args: argparse.Namespace) -> int:
+    """Pre-flight a policy and show what would change. Changes nothing."""
     store = _store()
     try:
         device_names = args.devices.split(",") if args.devices else None
-        run_id = await _rollout(store, args).apply(args.policy, device_names)
+        run_id = await _rollout(store, _preflight_options(args)).plan(args.policy, device_names)
+        _say(f"run {run_id}")
+        return await _print_status(store, run_id)
+    finally:
+        await store.close()
+
+
+async def cmd_apply(args: argparse.Namespace) -> int:
+    """Roll a policy out."""
+    store = _store()
+    try:
+        device_names = args.devices.split(",") if args.devices else None
+        run_id = await _rollout(store, _options(args)).apply(args.policy, device_names)
         _say(f"run {run_id}")
         return await _print_status(store, run_id)
     finally:
@@ -111,7 +134,7 @@ async def cmd_resume(args: argparse.Namespace) -> int:
     """Continue a halted or crashed run."""
     store = _store()
     try:
-        await _rollout(store, args).resume(
+        await _rollout(store, _options(args)).resume(
             args.run_id, retry_failed=args.retry_failed, force=args.force
         )
         return await _print_status(store, args.run_id)
@@ -123,7 +146,7 @@ async def cmd_rollback(args: argparse.Namespace) -> int:
     """Restore every changed device in a run to its snapshot."""
     store = _store()
     try:
-        await _rollout(store, args).rollback_run(args.run_id, force=args.force)
+        await _rollout(store, _options(args)).rollback_run(args.run_id, force=args.force)
         return await _print_status(store, args.run_id)
     finally:
         await store.close()
@@ -227,15 +250,20 @@ def _non_negative_int(text: str) -> int:
     return number
 
 
-def _add_tuning_arguments(command_parser: argparse.ArgumentParser) -> None:
+def _add_preflight_arguments(command_parser: argparse.ArgumentParser) -> None:
+    """Arguments for reading devices: every command that talks to them takes these."""
     command_parser.add_argument("--concurrency", type=int, default=20)
-    command_parser.add_argument("--canary", type=int, default=5)
-    command_parser.add_argument("--failure-threshold", type=int, default=1)
-    command_parser.add_argument("--confirm-minutes", type=_positive_int, default=2)
     command_parser.add_argument(
         "--retries", type=_non_negative_int, default=2, help="extra tries after a failed read"
     )
     command_parser.add_argument("--max-unreachable", type=int, default=0)
+
+
+def _add_change_arguments(command_parser: argparse.ArgumentParser) -> None:
+    """Arguments for changing devices. plan changes nothing, so it does not take them."""
+    command_parser.add_argument("--canary", type=int, default=5)
+    command_parser.add_argument("--failure-threshold", type=int, default=1)
+    command_parser.add_argument("--confirm-minutes", type=_positive_int, default=2)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -250,27 +278,31 @@ def main(argv: list[str] | None = None) -> int:
     seed_parser.add_argument("--lab-host", default="127.0.0.1")
     seed_parser.add_argument("--policy", default="edge-prefixes-v2")
 
-    for command_name, help_text in (
-        ("plan", "pre-flight and diff only, change nothing"),
-        ("apply", "roll the policy out"),
-    ):
-        apply_parser = subparsers.add_parser(command_name, help=help_text)
-        apply_parser.add_argument("policy")
-        apply_parser.add_argument("--devices", help="comma separated subset")
-        _add_tuning_arguments(apply_parser)
+    plan_parser = subparsers.add_parser("plan", help="pre-flight and diff only, change nothing")
+    plan_parser.add_argument("policy")
+    plan_parser.add_argument("--devices", help="comma separated subset")
+    _add_preflight_arguments(plan_parser)
+
+    apply_parser = subparsers.add_parser("apply", help="roll the policy out")
+    apply_parser.add_argument("policy")
+    apply_parser.add_argument("--devices", help="comma separated subset")
+    _add_preflight_arguments(apply_parser)
+    _add_change_arguments(apply_parser)
 
     resume_parser = subparsers.add_parser("resume", help="continue a halted or crashed run")
     resume_parser.add_argument("run_id")
     resume_parser.add_argument("--retry-failed", action="store_true")
     resume_parser.add_argument("--force", action="store_true", help=FORCE_HELP)
-    _add_tuning_arguments(resume_parser)
+    _add_preflight_arguments(resume_parser)
+    _add_change_arguments(resume_parser)
 
     rollback_parser = subparsers.add_parser(
         "rollback", help="restore every changed device in a run"
     )
     rollback_parser.add_argument("run_id")
     rollback_parser.add_argument("--force", action="store_true", help=FORCE_HELP)
-    _add_tuning_arguments(rollback_parser)
+    _add_preflight_arguments(rollback_parser)
+    _add_change_arguments(rollback_parser)
 
     status_parser = subparsers.add_parser("status", help="show a run")
     status_parser.add_argument("run_id")
@@ -297,11 +329,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     logging.basicConfig(level=logging.WARNING, stream=sys.stderr)
 
-    if args.command == "plan":
-        args.dry_run = True
-        args.command = "apply"
     handlers = {
         "seed": cmd_seed,
+        "plan": cmd_plan,
         "apply": cmd_apply,
         "resume": cmd_resume,
         "rollback": cmd_rollback,

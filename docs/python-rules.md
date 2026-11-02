@@ -15,6 +15,12 @@ the examples come from changes made in this codebase.
   place. Extract a helper only when two or more callers really share it.
 - **One function, one job.** Split a function that switches over several cases with a
   different body each.
+- **Separate concerns; don't multiplex them with a flag.** When a boolean makes one
+  function serve two concerns (do the whole job, or stop halfway, or do something else),
+  write one function per concern and share the common steps through small helpers:
+  `apply` with `Options.dry_run` became `Rollout.plan` and `Rollout.apply`, which both
+  start with `_start_run`; the preflight stage no longer takes a flag to skip its
+  read-only scan. A parameter that only changes one detail of the same job is fine.
 - **No copy-paste twins.** Two functions that walk the same structure differently become
   one function with a parameter. Shared logic lives once: both stores compute
   percentiles with `duration_percentiles`.

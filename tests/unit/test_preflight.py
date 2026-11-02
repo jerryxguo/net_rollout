@@ -43,9 +43,9 @@ async def read_config_never(device: Device, audit: Audit, retry_count: dict[str,
     raise AssertionError(f"pre-flight should not contact {device.name}")
 
 
-def preflight(devices: list[Device], read=read_config, probe: bool = True) -> PreflightReport:
+def preflight(devices: list[Device], read=read_config) -> PreflightReport:
     audit = Audit(MemoryStore(), "run-1")
-    return asyncio.run(run_preflight(POLICY, devices, audit, read, concurrency=2, probe=probe))
+    return asyncio.run(run_preflight(POLICY, devices, audit, read, concurrency=2))
 
 
 class TestRunPreflight:
@@ -63,10 +63,6 @@ class TestRunPreflight:
         router = Device("dev-001", "eos", "127.0.0.1")
         report = preflight([router], read=read_config_never)
         assert report.problems == ["no driver for platform eos"]
-
-    def test_without_probe_no_device_is_read(self):
-        report = preflight([COMPLIANT], read=read_config_never, probe=False)
-        assert report == PreflightReport()
 
 
 class TestAbortReasons:

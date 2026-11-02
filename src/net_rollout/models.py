@@ -94,7 +94,7 @@ class RunStatus(StrEnum):
 
     PREFLIGHT = "PREFLIGHT"
     ABORTED = "ABORTED"  # pre-flight failed; no device was touched
-    PLANNED = "PLANNED"  # dry run
+    PLANNED = "PLANNED"  # the plan command: pre-flight only, nothing changed
     RUNNING = "RUNNING"
     COMPLETED = "COMPLETED"
     HALTED = "HALTED"  # the circuit breaker stopped it

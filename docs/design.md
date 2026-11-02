@@ -10,11 +10,11 @@ for each phase of `apply`.
 ```python
 semaphore = asyncio.Semaphore(concurrency)    # 20
 
-async def probe_device(device):
+async def check_device(device):
     async with semaphore:    # wait here until one of the 20 slots is free
         ...connect, read config, diff...
 
-await asyncio.gather(*(probe_device(device) for device in devices))   # 500 coroutines at once
+await asyncio.gather(*(check_device(device) for device in devices))   # 500 coroutines at once
 ```
 
 `gather` creates **500 tasks** at once, one per device. Each task must get a slot
@@ -82,7 +82,7 @@ device 341 with about 360 devices done.
 
 | Phase | Tasks created | Doing work at once |
 |---|---|---|
-| Pre-flight probe | 500 (one per device) | at most 20 (semaphore) |
+| Pre-flight scan | 500 (one per device) | at most 20 (semaphore) |
 | Canary wave | 1 worker | 1 device (5 in total, one after another) |
 | Main wave | 20 workers | at most 20 devices |
 | `rollback <run>` (operator) | one per changed device | at most 20 (semaphore) |

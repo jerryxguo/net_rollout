@@ -34,7 +34,7 @@ from net_rollout.errors import NetworkError, VerificationFailed, classify
 from net_rollout.intent import render, scope
 from net_rollout.models import NEEDS_A_PERSON, UNKNOWN, Device, Policy, RunStatus, State
 from net_rollout.mongodb import RolloutStore, now
-from net_rollout.preflight import run_preflight
+from net_rollout.preflight import PreflightReport, run_preflight
 from net_rollout.retry import backoff_delay
 
 log = logging.getLogger(__name__)
@@ -51,9 +51,7 @@ class Options:
     confirm_minutes: int = 2  # junos "commit confirmed" window
     retry_attempts: int = 3
     retry_base: float = 0.5  # seconds; doubles each attempt, plus jitter
-    probe: bool = True  # pre-flight: connect to every device read-only first
     max_unreachable: int = 0  # pre-flight gate
-    dry_run: bool = False
 
     def __post_init__(self) -> None:
         # Fewer than one attempt would mean no device is ever read.
@@ -70,6 +68,11 @@ def _error_fields(network_error: NetworkError) -> dict:
         "permanent": network_error.permanent,
         "message": str(network_error),
     }
+
+
+def _new_run_id() -> str:
+    """A run id that sorts by start time: run-YYYYMMDD-HHMMSS-<6 hex>."""
+    return f"run-{now():%Y%m%d-%H%M%S}-{uuid.uuid4().hex[:6]}"
 
 
 def _final_status(summary: dict, otherwise: RunStatus) -> RunStatus:
@@ -162,67 +165,97 @@ class Rollout:
             **error_field,
         )
 
-    # ---- entry points ---------------------------------------------------------
-
-    async def apply(self, policy_id: str, device_names: list[str] | None = None) -> str:
-        """Pre-flight, then roll the policy out. Returns the run id."""
-        # 1. What to apply, and to which devices.
+    async def _policy_and_devices(
+        self, policy_id: str, device_names: list[str] | None
+    ) -> tuple[Policy, list[Device]]:
+        """The policy and the active devices a new run covers, from the source of truth."""
         policy = await self.store.policy(policy_id)
         if policy is None:
             raise ValueError(f"no policy {policy_id!r} in the source of truth")
         devices = [device for device in await self.store.devices(device_names) if device.active]
         if device_names and (missing := set(device_names) - {device.name for device in devices}):
             raise ValueError(f"not in inventory or not active: {sorted(missing)}")
+        return policy, devices
 
-        # 2. Take the lock and record the run.
-        run_id = f"run-{now():%Y%m%d-%H%M%S}-{uuid.uuid4().hex[:6]}"
+    async def _start_run(
+        self, run_id: str, policy: Policy, devices: list[Device], audit: Audit
+    ) -> PreflightReport:
+        """Record a new run, then pre-flight it. `plan` and `apply` both begin here."""
+        await self.store.create_run(
+            {
+                "_id": run_id,
+                "policy_id": policy.id,
+                "status": RunStatus.PREFLIGHT.value,
+                "created_at": now(),
+                "devices": len(devices),
+                "options": asdict(self.options),
+            }
+        )
+        await audit.emit(
+            "run_started",
+            policy=policy.id,
+            devices=len(devices),
+            options=asdict(self.options),
+        )
+        report = await run_preflight(
+            policy,
+            devices,
+            audit,
+            self.read_config,
+            concurrency=self.options.concurrency,
+        )
+        await self.store.update_run(run_id, preflight=report.as_dict())
+        await audit.emit("preflight", **report.counts())
+        return report
+
+    async def _abort(self, run_id: str, reasons: list[str], audit: Audit) -> None:
+        """End a run that failed pre-flight. No device was touched."""
+        await self.store.update_run(
+            run_id, status=RunStatus.ABORTED.value, finished_at=now(), abort_reasons=reasons
+        )
+        await audit.emit("run_aborted", reasons=reasons)
+
+    # ---- entry points ---------------------------------------------------------
+
+    async def plan(self, policy_id: str, device_names: list[str] | None = None) -> str:
+        """Pre-flight only: record what a rollout would change, and change nothing.
+
+        Returns the run id. The run ends PLANNED, or ABORTED if pre-flight fails.
+        """
+        policy, devices = await self._policy_and_devices(policy_id, device_names)
+        run_id = _new_run_id()
         audit = Audit(self.store, run_id)
         await self._acquire_lock(audit, force=False)
         try:
-            await self.store.create_run(
-                {
-                    "_id": run_id,
-                    "policy_id": policy_id,
-                    "status": RunStatus.PREFLIGHT.value,
-                    "created_at": now(),
-                    "devices": len(devices),
-                    "options": asdict(self.options),
-                }
-            )
-            await audit.emit(
-                "run_started",
-                policy=policy_id,
-                devices=len(devices),
-                options=asdict(self.options),
-            )
-
-            # 3. Pre-flight. A run that fails it stops here, with no device touched.
-            report = await run_preflight(
-                policy,
-                devices,
-                audit,
-                self.read_config,
-                concurrency=self.options.concurrency,
-                probe=self.options.probe,
-            )
-            await self.store.update_run(run_id, preflight=report.as_dict())
-            await audit.emit("preflight", **report.counts())
+            report = await self._start_run(run_id, policy, devices, audit)
             if reasons := report.abort_reasons(self.options.max_unreachable):
-                await self.store.update_run(
-                    run_id, status=RunStatus.ABORTED.value, finished_at=now(), abort_reasons=reasons
-                )
-                await audit.emit("run_aborted", reasons=reasons)
-                return run_id
-
-            # 4. A dry run (the plan command) ends after pre-flight.
-            if self.options.dry_run:
+                await self._abort(run_id, reasons, audit)
+            else:
                 await self.store.update_run(
                     run_id, status=RunStatus.PLANNED.value, finished_at=now()
                 )
                 await audit.emit("run_planned", **report.counts())
+        finally:
+            await self.store.release_lock(LOCK, self.lock_owner)
+        return run_id
+
+    async def apply(self, policy_id: str, device_names: list[str] | None = None) -> str:
+        """Pre-flight, then roll the policy out. Returns the run id."""
+        # 1. What to apply, and to which devices.
+        policy, devices = await self._policy_and_devices(policy_id, device_names)
+
+        # 2. Take the lock.
+        run_id = _new_run_id()
+        audit = Audit(self.store, run_id)
+        await self._acquire_lock(audit, force=False)
+        try:
+            # 3. Record the run and pre-flight it. A run that fails stops here, untouched.
+            report = await self._start_run(run_id, policy, devices, audit)
+            if reasons := report.abort_reasons(self.options.max_unreachable):
+                await self._abort(run_id, reasons, audit)
                 return run_id
 
-            # 5. Roll out: canary wave, then the main wave.
+            # 4. Roll out: canary wave, then the main wave.
             await self.store.create_device_runs(run_id, devices)
             await self.store.update_run(run_id, status=RunStatus.RUNNING.value)
             await self._execute(run_id, policy, devices, audit)

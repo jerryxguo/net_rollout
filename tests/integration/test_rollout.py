@@ -46,14 +46,30 @@ def test_happy_path_then_rerun_changes_nothing():
     run(go())
 
 
-def test_dry_run_changes_nothing():
+def test_plan_changes_nothing():
     async def go():
-        lab = await make_lab(6, dry_run=True)
+        lab = await make_lab(6)
         try:
-            _, run_doc, s = await _apply(lab)
+            run_id = await lab.rollout.plan("edge-v2")
+            run_doc = await lab.store.run(run_id)
+            s = states(await lab.store.get_device_runs(run_id))
             assert run_doc["status"] == "PLANNED" and s == {}
             assert len(run_doc["preflight"]["needs_change"]) == 6
             assert all(lab.untouched(n) for n in lab.devices)
+        finally:
+            await lab.close()
+
+    run(go())
+
+
+def test_plan_aborts_on_auth_failure_like_apply():
+    async def go():
+        lab = await make_lab(4, faults={"dev-002": {"refuse_auth": True}})
+        try:
+            run_id = await lab.rollout.plan("edge-v2")
+            run_doc = await lab.store.run(run_id)
+            assert run_doc["status"] == "ABORTED"
+            assert "authentication fails" in run_doc["abort_reasons"][0]
         finally:
             await lab.close()
 
@@ -125,18 +141,25 @@ def test_concurrency_limit_is_respected():
 
 def test_transient_timeout_is_retried_with_backoff():
     async def go():
+        # Five logins time out. Pre-flight's three attempts use up three, and one unreachable
+        # device is allowed, so the rollout reaches dev-003 with two timeouts left to retry.
         lab = await make_lab(
-            4, faults={"dev-003": {"timeout_connects": 2}}, probe=False, connect_timeout=0.5
+            4,
+            faults={"dev-003": {"timeout_connects": 5}},
+            max_unreachable=1,
+            connect_timeout=0.5,
         )
         try:
             run_id, run_doc, s = await _apply(lab)
+            assert run_doc["preflight"]["unreachable"] == {"dev-003": "timed out"}
             assert run_doc["status"] == "COMPLETED" and s["dev-003"] == State.VERIFIED
             row = await lab.store.device_run(run_id, "dev-003")
             assert row["retries"] == 2
             retries = [
                 e for e in await lab.store.events(run_id, "dev-003") if e["event"] == "retry"
             ]
-            assert [e["error"]["kind"] for e in retries] == ["ConnectTimeout"] * 2
+            # Two retries in pre-flight, then two in the rollout.
+            assert [e["error"]["kind"] for e in retries] == ["ConnectTimeout"] * 4
         finally:
             await lab.close()
 

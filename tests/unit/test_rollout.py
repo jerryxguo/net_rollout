@@ -41,7 +41,7 @@ def test_a_failed_bgp_read_closes_the_session():
     async def go():
         BgpFailsSession.open_sessions = 0
         store = MemoryStore([DEVICE], [POLICY])
-        rollout = Rollout(store, lambda device: BgpFailsSession(), Options(probe=False))
+        rollout = Rollout(store, lambda device: BgpFailsSession(), Options())
         run_id = await rollout.apply("edge-v2")
         [device_run] = await store.get_device_runs(run_id)
         return device_run["state"]

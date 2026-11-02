@@ -45,7 +45,7 @@ Step by step against the Docker lab:
 ```bash
 make up
 docker compose run --rm tools net_rollout seed --lab-host lab
-docker compose run --rm tools net_rollout plan  edge-prefixes-v2     # dry run
+docker compose run --rm tools net_rollout plan  edge-prefixes-v2     # pre-flight only
 docker compose run --rm tools net_rollout apply edge-prefixes-v2     # halts at dev-341
 docker compose run --rm tools net_rollout events <run-id> --device dev-341
 docker compose run --rm tools net_rollout resume <run-id> --retry-failed
@@ -64,7 +64,7 @@ yourself: there is no default device password.
   into device lines. See `intent.py`.
 - Before any change, the whole run is checked: the policy is valid (strict IP parsing, no
   default route, no duplicates), the rendered lines pass a lint, and **every device is
-  probed read-only**. Any auth failure, or too many unreachable devices, aborts the run
+  read once, read-only**. Any auth failure, or too many unreachable devices, aborts the run
   with nothing touched. See `preflight.py`: `run_preflight` and
   `PreflightReport.abort_reasons`.
 - Each device is diffed again just before it changes: desired state against live state,

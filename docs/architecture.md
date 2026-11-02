@@ -58,7 +58,7 @@ and a dropped session after `commit confirmed`.
 | `circuit_breaker.py` | The circuit breaker: decides when to stop the whole rollout |
 | `mongodb.py` | MongoDB access. Every state change is an atomic, conditional update. `RolloutStore` is the interface; tests use an in-memory version of it (`tests/memory_store.py`). |
 | `audit.py` | Every event as one JSON document, to MongoDB and stdout |
-| `preflight.py` | Checks the whole run before any change: the policy, the drivers, a read-only probe of every device, and the go/no-go gate |
+| `preflight.py` | Checks the whole run before any change: the policy, the drivers, a read-only scan of every device, and the go/no-go gate |
 | `rollout.py` | The conductor. Uses all of the above in the right order. |
 | `cli.py` | `seed`, `plan`, `apply`, `resume`, `rollback`, `status`, `events` |
 

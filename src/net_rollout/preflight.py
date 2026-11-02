@@ -78,7 +78,6 @@ async def run_preflight(
     read_config: ReadConfig,
     *,
     concurrency: int,
-    probe: bool,
 ) -> PreflightReport:
     """Check the policy, then read every device: which need the change, and which fail."""
     # 1. The policy and each platform's rendered lines. No device is contacted yet.
@@ -88,13 +87,13 @@ async def run_preflight(
             report.problems.append(f"no driver for platform {platform}")
         else:
             report.problems += lint(render(policy, platform), platform)
-    if report.problems or not probe:
+    if report.problems:
         return report
 
     # 2. Read every device, at most `concurrency` at a time.
     semaphore = asyncio.Semaphore(concurrency)
 
-    async def probe_device(device: Device) -> None:
+    async def check_device(device: Device) -> None:
         async with semaphore:
             try:
                 session, live = await read_config(device, audit, {})
@@ -113,7 +112,7 @@ async def run_preflight(
             else:
                 report.needs_change.append(device.name)
 
-    await asyncio.gather(*(probe_device(device) for device in devices))
+    await asyncio.gather(*(check_device(device) for device in devices))
     report.needs_change.sort()
     report.compliant.sort()
     return report
