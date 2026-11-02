@@ -1,4 +1,4 @@
-"""Back-off, and the read-only retry loop in Rollout._read."""
+"""Back-off, and the read-only retry loop in Rollout.read_config."""
 
 import asyncio
 
@@ -32,7 +32,7 @@ class FakeSession:
 
 
 def read_with(open_errors: list[BaseException], **options):
-    """Run Rollout._read once. Returns (result or error, waits, connects, store)."""
+    """Run Rollout.read_config once. Returns (result or error, waits, connects, store)."""
     waits = []
     connects = []
     store = MemoryStore()
@@ -48,7 +48,7 @@ def read_with(open_errors: list[BaseException], **options):
     retry_count = {"retries": 0}
 
     async def read():
-        return await rollout._read(DEVICE, Audit(store, "run-1"), retry_count)
+        return await rollout.read_config(DEVICE, Audit(store, "run-1"), retry_count)
 
     return asyncio.run(read()), waits, connects, store, retry_count
 

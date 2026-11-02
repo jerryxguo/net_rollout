@@ -9,7 +9,7 @@ the examples come from changes made in this codebase.
   it, simplify it, even if that makes it a few lines longer.
 - **No decorator factories, closures over closures, or functions that build functions**
   when a plain function or a loop does the job. A method should be defined where it is
-  read: `Rollout._read` is a normal method with its retry loop inside it, not a
+  read: `Rollout.read_config` is a normal method with its retry loop inside it, not a
   `with_retry(attempt, on_retry=...)` helper fed two closures.
 - **Prefer an explicit loop to a helper that hides it**, when the loop is used in one
   place. Extract a helper only when two or more callers really share it.
