@@ -16,9 +16,10 @@ from pathlib import Path
 import yaml
 
 from net_rollout.device_ssh import Session, session_for
-from net_rollout.models import NEEDS_A_PERSON, Device, Policy, RunStatus, State
 from net_rollout.mongodb import MongoStore
 from net_rollout.rollout import Options, Rollout
+from net_rollout.source_of_truth import Device, Policy
+from net_rollout.state_machine import NEEDS_A_PERSON, RunStatus, State
 
 FORCE_HELP = "take the lock from a rollout that crashed; only if that process is really gone"
 
@@ -30,19 +31,28 @@ def _store() -> MongoStore:
     )
 
 
-def _preflight_options(args: argparse.Namespace) -> Options:
-    """Options from the pre-flight arguments. The others keep their defaults (plan)."""
+# Each command takes only the arguments it uses; the builders below mirror the argument
+# groups in `_add_read_arguments`, `_add_preflight_arguments` and `_add_change_arguments`.
+# Options a command does not take keep their defaults.
+
+
+def _read_options(args: argparse.Namespace) -> Options:
+    """Options from the read arguments. rollback takes only these."""
     return Options(
         concurrency=args.concurrency,
         retry_attempts=args.retries + 1,  # the first try is not a retry
-        max_unreachable=args.max_unreachable,
     )
 
 
-def _options(args: argparse.Namespace) -> Options:
-    """Options from the pre-flight and change arguments (apply, resume, rollback)."""
+def _preflight_options(args: argparse.Namespace) -> Options:
+    """Options from the read and pre-flight arguments. plan takes only these."""
+    return replace(_read_options(args), max_unreachable=args.max_unreachable)
+
+
+def _change_options(args: argparse.Namespace, base: Options) -> Options:
+    """`base` plus the change arguments: apply builds on pre-flight, resume on read."""
     return replace(
-        _preflight_options(args),
+        base,
         canary=args.canary,
         failure_threshold=args.failure_threshold,
         confirm_minutes=args.confirm_minutes,
@@ -123,7 +133,8 @@ async def cmd_apply(args: argparse.Namespace) -> int:
     store = _store()
     try:
         device_names = args.devices.split(",") if args.devices else None
-        run_id = await _rollout(store, _options(args)).apply(args.policy, device_names)
+        options = _change_options(args, _preflight_options(args))
+        run_id = await _rollout(store, options).apply(args.policy, device_names)
         _say(f"run {run_id}")
         return await _print_status(store, run_id)
     finally:
@@ -134,7 +145,8 @@ async def cmd_resume(args: argparse.Namespace) -> int:
     """Continue a halted or crashed run."""
     store = _store()
     try:
-        await _rollout(store, _options(args)).resume(
+        options = _change_options(args, _read_options(args))
+        await _rollout(store, options).resume(
             args.run_id, retry_failed=args.retry_failed, force=args.force
         )
         return await _print_status(store, args.run_id)
@@ -146,7 +158,7 @@ async def cmd_rollback(args: argparse.Namespace) -> int:
     """Restore every changed device in a run to its snapshot."""
     store = _store()
     try:
-        await _rollout(store, _options(args)).rollback_run(args.run_id, force=args.force)
+        await _rollout(store, _read_options(args)).rollback_run(args.run_id, force=args.force)
         return await _print_status(store, args.run_id)
     finally:
         await store.close()
@@ -250,17 +262,21 @@ def _non_negative_int(text: str) -> int:
     return number
 
 
-def _add_preflight_arguments(command_parser: argparse.ArgumentParser) -> None:
+def _add_read_arguments(command_parser: argparse.ArgumentParser) -> None:
     """Arguments for reading devices: every command that talks to them takes these."""
     command_parser.add_argument("--concurrency", type=int, default=20)
     command_parser.add_argument(
         "--retries", type=_non_negative_int, default=2, help="extra tries after a failed read"
     )
+
+
+def _add_preflight_arguments(command_parser: argparse.ArgumentParser) -> None:
+    """The pre-flight gate: only plan and apply run pre-flight."""
     command_parser.add_argument("--max-unreachable", type=int, default=0)
 
 
 def _add_change_arguments(command_parser: argparse.ArgumentParser) -> None:
-    """Arguments for changing devices. plan changes nothing, so it does not take them."""
+    """Arguments for changing devices: apply and resume. plan and rollback do not take them."""
     command_parser.add_argument("--canary", type=int, default=5)
     command_parser.add_argument("--failure-threshold", type=int, default=1)
     command_parser.add_argument("--confirm-minutes", type=_positive_int, default=2)
@@ -281,11 +297,13 @@ def main(argv: list[str] | None = None) -> int:
     plan_parser = subparsers.add_parser("plan", help="pre-flight and diff only, change nothing")
     plan_parser.add_argument("policy")
     plan_parser.add_argument("--devices", help="comma separated subset")
+    _add_read_arguments(plan_parser)
     _add_preflight_arguments(plan_parser)
 
     apply_parser = subparsers.add_parser("apply", help="roll the policy out")
     apply_parser.add_argument("policy")
     apply_parser.add_argument("--devices", help="comma separated subset")
+    _add_read_arguments(apply_parser)
     _add_preflight_arguments(apply_parser)
     _add_change_arguments(apply_parser)
 
@@ -293,7 +311,7 @@ def main(argv: list[str] | None = None) -> int:
     resume_parser.add_argument("run_id")
     resume_parser.add_argument("--retry-failed", action="store_true")
     resume_parser.add_argument("--force", action="store_true", help=FORCE_HELP)
-    _add_preflight_arguments(resume_parser)
+    _add_read_arguments(resume_parser)
     _add_change_arguments(resume_parser)
 
     rollback_parser = subparsers.add_parser(
@@ -301,8 +319,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     rollback_parser.add_argument("run_id")
     rollback_parser.add_argument("--force", action="store_true", help=FORCE_HELP)
-    _add_preflight_arguments(rollback_parser)
-    _add_change_arguments(rollback_parser)
+    _add_read_arguments(rollback_parser)
 
     status_parser = subparsers.add_parser("status", help="show a run")
     status_parser.add_argument("run_id")

@@ -1,6 +1,6 @@
 import pytest
 
-from net_rollout.models import TRANSITIONS, State, check_transition
+from net_rollout.state_machine import TRANSITIONS, State, check_transition
 
 
 class TestStateMachine:

@@ -16,7 +16,7 @@ from net_rollout.config_diff import plan_change
 from net_rollout.device_ssh import SESSION_CLASSES, Session
 from net_rollout.errors import NetworkError
 from net_rollout.intent import lint, render, scope, validate_policy
-from net_rollout.models import Device, Policy
+from net_rollout.source_of_truth import Device, Policy
 
 # Connect to a device and read its config, retrying transient errors. `Rollout.read_config`
 # provides it, so pre-flight and the rollout read devices the same way.

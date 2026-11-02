@@ -92,7 +92,7 @@ yourself: there is no default device password.
 - Transient errors are retried with exponential back-off and jitter (0.5 s, 1 s, ...),
   **only while nothing has been changed**, which means while connecting and reading. A
   dropped session in the middle of a change is never blindly retried. The device is
-  read and restored instead. See `retry.py`.
+  read and restored instead. See `backoff.py`.
 - The breaker trips at once on a permanent error, or when failures reach
   `--failure-threshold`. Once it trips, no new device starts, devices in progress
   finish, and the rest are marked `NOT_STARTED`. See `circuit_breaker.py` and `Rollout._wave`.
@@ -101,7 +101,7 @@ yourself: there is no default device password.
 
 ### 4. Rollback and state recovery
 
-- Every device has a state machine (`models.py`), and every move is an atomic,
+- Every device has a state machine (`state_machine.py`), and every move is an atomic,
   conditional write to MongoDB:
   `PENDING → SNAPSHOT_TAKEN → APPLYING → APPLIED → VERIFIED`, with the exits
   `FAILED → ROLLING_BACK → ROLLED_BACK | ROLLBACK_FAILED`, plus `SKIPPED_COMPLIANT`,
@@ -140,8 +140,9 @@ yourself: there is no default device password.
 ## Layout
 
 ```
-src/net_rollout/  rollout.py device_ssh.py config_diff.py intent.py retry.py
-                  circuit_breaker.py errors.py models.py mongodb.py audit.py cli.py
+src/net_rollout/  rollout.py preflight.py device_ssh.py config_diff.py intent.py
+                  backoff.py circuit_breaker.py errors.py source_of_truth.py
+                  state_machine.py mongodb.py audit.py cli.py
 src/net_lab/      device.py (IOS and Junos semantics, faults)  server.py (asyncssh)
 lab/scenario.yml  500 devices, which ones are compliant, which ones misbehave
 tests/            unit (one file per module)  integration (real SSH lab)  mongodb

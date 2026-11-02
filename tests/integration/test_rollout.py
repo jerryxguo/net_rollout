@@ -9,8 +9,8 @@ import json
 import pytest
 
 from net_lab.server import STATS
-from net_rollout.models import State
 from net_rollout.rollout import Rollout
+from net_rollout.state_machine import State
 from tests.lab import make_lab, states
 
 
@@ -51,11 +51,11 @@ def test_plan_changes_nothing():
         lab = await make_lab(6)
         try:
             run_id = await lab.rollout.plan("edge-v2")
-            run_doc = await lab.store.run(run_id)
-            s = states(await lab.store.get_device_runs(run_id))
-            assert run_doc["status"] == "PLANNED" and s == {}
-            assert len(run_doc["preflight"]["needs_change"]) == 6
-            assert all(lab.untouched(n) for n in lab.devices)
+            run_document = await lab.store.run(run_id)
+            device_states = states(await lab.store.get_device_runs(run_id))
+            assert run_document["status"] == "PLANNED" and device_states == {}
+            assert len(run_document["preflight"]["needs_change"]) == 6
+            assert all(lab.untouched(device_name) for device_name in lab.devices)
         finally:
             await lab.close()
 
@@ -67,9 +67,9 @@ def test_plan_aborts_on_auth_failure_like_apply():
         lab = await make_lab(4, faults={"dev-002": {"refuse_auth": True}})
         try:
             run_id = await lab.rollout.plan("edge-v2")
-            run_doc = await lab.store.run(run_id)
-            assert run_doc["status"] == "ABORTED"
-            assert "authentication fails" in run_doc["abort_reasons"][0]
+            run_document = await lab.store.run(run_id)
+            assert run_document["status"] == "ABORTED"
+            assert "authentication fails" in run_document["abort_reasons"][0]
         finally:
             await lab.close()
 
@@ -150,16 +150,20 @@ def test_transient_timeout_is_retried_with_backoff():
             connect_timeout=0.5,
         )
         try:
-            run_id, run_doc, s = await _apply(lab)
-            assert run_doc["preflight"]["unreachable"] == {"dev-003": "timed out"}
-            assert run_doc["status"] == "COMPLETED" and s["dev-003"] == State.VERIFIED
-            row = await lab.store.device_run(run_id, "dev-003")
-            assert row["retries"] == 2
-            retries = [
-                e for e in await lab.store.events(run_id, "dev-003") if e["event"] == "retry"
+            run_id, run_document, device_states = await _apply(lab)
+            assert run_document["preflight"]["unreachable"] == {"dev-003": "timed out"}
+            assert run_document["status"] == "COMPLETED"
+            assert device_states["dev-003"] == State.VERIFIED
+            device_run = await lab.store.device_run(run_id, "dev-003")
+            assert device_run["retries"] == 2
+            retry_events = [
+                event
+                for event in await lab.store.events(run_id, "dev-003")
+                if event["event"] == "retry"
             ]
             # Two retries in pre-flight, then two in the rollout.
-            assert [e["error"]["kind"] for e in retries] == ["ConnectTimeout"] * 4
+            error_kinds = [retry_event["error"]["kind"] for retry_event in retry_events]
+            assert error_kinds == ["ConnectTimeout"] * 4
         finally:
             await lab.close()
 

@@ -10,7 +10,8 @@ from typing import Any, Protocol
 from pymongo import ASCENDING, AsyncMongoClient
 from pymongo.errors import DuplicateKeyError
 
-from net_rollout.models import Device, Policy, State, check_transition
+from net_rollout.source_of_truth import Device, Policy
+from net_rollout.state_machine import State, check_transition
 
 
 def now() -> datetime:

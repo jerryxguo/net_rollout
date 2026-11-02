@@ -36,7 +36,8 @@ the examples come from changes made in this codebase.
   `net_rollout`, `net_lab`, `config_diff.py`.
 - **Name modules after what they do or what they talk to**, not after a pattern:
   `device_ssh.py` (not `drivers.py`), `mongodb.py` (not `store.py`), `rollout.py`
-  (not `engine.py`). Test files follow the module: `test_mongodb.py`,
+  (not `engine.py`), `source_of_truth.py` and `state_machine.py` (not one `models.py`),
+  `backoff.py` (not `retry.py`). Test files follow the module: `test_mongodb.py`,
   `test_config_diff.py`.
 - **Name exception variables after the error**: `except NetworkError as network_error`,
   `except ValueError as prefix_error`. Never `e` or `err` in new code.

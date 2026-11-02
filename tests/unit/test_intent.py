@@ -1,5 +1,5 @@
 from net_rollout.intent import lint, render, validate_policy
-from net_rollout.models import Policy
+from net_rollout.source_of_truth import Policy
 
 POLICY = Policy("p", "PL-EDGE", ("198.51.100.0/24", "203.0.113.0/24", "100.64.10.0/24"))
 NEW = render(POLICY, "ios")

@@ -1,29 +1,6 @@
-"""Inventory, intent, and the per-device state machine."""
+"""The state machine: where each device is in a run, which moves are allowed, and run status."""
 
-from dataclasses import dataclass
 from enum import StrEnum
-
-
-@dataclass(frozen=True)
-class Device:
-    """One device in the source of truth, and how to reach it."""
-
-    name: str
-    platform: str  # "ios" or "junos"
-    host: str
-    port: int = 22
-    site: str = ""
-    active: bool = True
-
-
-@dataclass(frozen=True)
-class Policy:
-    """Vendor-neutral intent: what the prefix list should contain."""
-
-    id: str
-    prefix_list: str
-    prefixes: tuple[str, ...]
-    description: str = ""
 
 
 class State(StrEnum):

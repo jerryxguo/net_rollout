@@ -6,8 +6,9 @@ import uuid
 
 import pytest
 
-from net_rollout.models import Device, Policy, State
 from net_rollout.mongodb import MongoStore
+from net_rollout.source_of_truth import Device, Policy
+from net_rollout.state_machine import State
 from tests.lab import POLICY, make_lab, states
 
 URL = os.environ.get("NET_ROLLOUT_TEST_MONGO_URL")

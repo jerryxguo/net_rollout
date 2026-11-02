@@ -3,9 +3,17 @@ import asyncio
 
 import pytest
 
-from net_rollout.cli import _options, _preflight_options, _print_status, _rollout, main
-from net_rollout.models import Device, State
+from net_rollout.cli import (
+    _change_options,
+    _preflight_options,
+    _print_status,
+    _read_options,
+    _rollout,
+    main,
+)
 from net_rollout.rollout import Options
+from net_rollout.source_of_truth import Device
+from net_rollout.state_machine import State
 from tests.memory_store import MemoryStore
 
 
@@ -39,8 +47,15 @@ def _tuning(**overrides) -> argparse.Namespace:
 
 
 def test_retries_counts_extra_tries_so_zero_still_reads_once():
-    assert _options(_tuning(retries=0)).retry_attempts == 1
-    assert _options(_tuning(retries=2)).retry_attempts == 3
+    assert _read_options(_tuning(retries=0)).retry_attempts == 1
+    assert _read_options(_tuning(retries=2)).retry_attempts == 3
+
+
+def test_apply_options_take_every_argument_group():
+    arguments = _tuning(concurrency=7, max_unreachable=3, canary=2, confirm_minutes=4)
+    options = _change_options(arguments, _preflight_options(arguments))
+    assert (options.concurrency, options.max_unreachable) == (7, 3)
+    assert (options.canary, options.confirm_minutes) == (2, 4)
 
 
 def test_plan_options_keep_the_change_defaults():
@@ -55,10 +70,22 @@ def test_plan_options_keep_the_change_defaults():
     )
 
 
-@pytest.mark.parametrize("option", ["--canary", "--failure-threshold", "--confirm-minutes"])
-def test_plan_rejects_arguments_that_only_change_devices(option, capsys):
+@pytest.mark.parametrize(
+    "command,option",
+    [
+        (["plan", "edge-v2"], "--canary"),
+        (["plan", "edge-v2"], "--failure-threshold"),
+        (["plan", "edge-v2"], "--confirm-minutes"),
+        (["resume", "run-1"], "--max-unreachable"),
+        (["rollback", "run-1"], "--max-unreachable"),
+        (["rollback", "run-1"], "--canary"),
+        (["rollback", "run-1"], "--failure-threshold"),
+        (["rollback", "run-1"], "--confirm-minutes"),
+    ],
+)
+def test_commands_reject_arguments_they_do_not_use(command, option, capsys):
     with pytest.raises(SystemExit):
-        main(["plan", "edge-v2", option, "3"])
+        main([*command, option, "3"])
     assert "unrecognized arguments" in capsys.readouterr().err
 
 

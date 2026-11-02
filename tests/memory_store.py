@@ -4,8 +4,9 @@ from collections.abc import Iterable
 from datetime import timedelta
 from typing import Any
 
-from net_rollout.models import Device, Policy, State, check_transition
 from net_rollout.mongodb import duration_percentiles, new_device_run, now
+from net_rollout.source_of_truth import Device, Policy
+from net_rollout.state_machine import State, check_transition
 
 
 def summarize_device_runs(device_runs: list[dict]) -> dict:

@@ -49,12 +49,13 @@ and a dropped session after `commit confirmed`.
 
 | File | Job |
 |---|---|
-| `models.py` | The device state machine: the states, and which moves are allowed |
+| `source_of_truth.py` | `Device` and `Policy`: which devices exist, and the vendor-neutral change to make |
+| `state_machine.py` | The device state machine: the states, which moves are allowed, and run status |
 | `intent.py` | Renders the vendor-neutral policy into each vendor's lines, and validates it |
 | `config_diff.py` | Compares what a device has with what it should have. Idempotency lives here. |
 | `device_ssh.py` | Speaks each vendor's CLI over SSH: read config, apply, commit, confirm |
 | `errors.py` | Sorts every failure into **transient** (safe to retry) or **permanent** (stop) |
-| `retry.py` | Exponential back-off with jitter, for transient errors only |
+| `backoff.py` | Exponential back-off with jitter, for transient errors only |
 | `circuit_breaker.py` | The circuit breaker: decides when to stop the whole rollout |
 | `mongodb.py` | MongoDB access. Every state change is an atomic, conditional update. `RolloutStore` is the interface; tests use an in-memory version of it (`tests/memory_store.py`). |
 | `audit.py` | Every event as one JSON document, to MongoDB and stdout |

@@ -27,15 +27,16 @@ from dataclasses import asdict, dataclass
 from typing import Any
 
 from net_rollout.audit import Audit
+from net_rollout.backoff import backoff_delay
 from net_rollout.circuit_breaker import CircuitBreaker
 from net_rollout.config_diff import commands, plan_change, plan_restore, recovery_action, verify
 from net_rollout.device_ssh import Session
 from net_rollout.errors import NetworkError, VerificationFailed, classify
 from net_rollout.intent import render, scope
-from net_rollout.models import NEEDS_A_PERSON, UNKNOWN, Device, Policy, RunStatus, State
 from net_rollout.mongodb import RolloutStore, now
 from net_rollout.preflight import PreflightReport, run_preflight
-from net_rollout.retry import backoff_delay
+from net_rollout.source_of_truth import Device, Policy
+from net_rollout.state_machine import NEEDS_A_PERSON, UNKNOWN, RunStatus, State
 
 log = logging.getLogger(__name__)
 LOCK = "rollout"

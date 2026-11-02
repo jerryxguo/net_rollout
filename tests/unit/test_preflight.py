@@ -5,8 +5,8 @@ import asyncio
 from net_rollout.audit import Audit
 from net_rollout.errors import AuthFailed, ConnectTimeout
 from net_rollout.intent import render
-from net_rollout.models import Device, Policy
 from net_rollout.preflight import PreflightReport, run_preflight
+from net_rollout.source_of_truth import Device, Policy
 from tests.memory_store import MemoryStore
 
 POLICY = Policy("edge-v2", "PL-EDGE", ("198.51.100.0/24",))
