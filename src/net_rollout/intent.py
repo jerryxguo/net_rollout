@@ -3,7 +3,7 @@
 import re
 from ipaddress import ip_network
 
-from net_rollout.models import Policy
+from net_rollout.source_of_truth import Policy
 
 SCOPES = {
     "ios": "ip prefix-list {name} ",

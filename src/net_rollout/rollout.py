@@ -12,6 +12,8 @@ One device goes through these steps:
 
 Across devices: a canary wave first, then a pool of workers with a fixed limit.
 The circuit breaker stops new devices from starting. In-flight devices finish.
+
+Before any of this, `apply` runs pre-flight (`preflight.py`) over the whole run.
 """
 
 import asyncio
@@ -22,28 +24,22 @@ import uuid
 from collections import deque
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass
-from typing import Any, TypedDict
+from typing import Any
 
 from net_rollout.audit import Audit
+from net_rollout.backoff import backoff_delay
 from net_rollout.circuit_breaker import CircuitBreaker
 from net_rollout.config_diff import commands, plan_change, plan_restore, recovery_action, verify
-from net_rollout.device_ssh import SESSION_CLASSES, Session
+from net_rollout.device_ssh import Session
 from net_rollout.errors import NetworkError, VerificationFailed, classify
-from net_rollout.intent import lint, render, scope, validate_policy
-from net_rollout.models import NEEDS_A_PERSON, UNKNOWN, Device, Policy, RunStatus, State
+from net_rollout.intent import render, scope
 from net_rollout.mongodb import RolloutStore, now
-from net_rollout.retry import backoff_delay
+from net_rollout.preflight import PreflightReport, run_preflight
+from net_rollout.source_of_truth import Device, Policy
+from net_rollout.state_machine import NEEDS_A_PERSON, UNKNOWN, RunStatus, State
 
 log = logging.getLogger(__name__)
 LOCK = "rollout"
-
-
-class PreflightCounts(TypedDict):
-    problems: int
-    needs_change: int
-    compliant: int
-    unreachable: int
-    auth_failed: int
 
 
 @dataclass
@@ -56,9 +52,7 @@ class Options:
     confirm_minutes: int = 2  # junos "commit confirmed" window
     retry_attempts: int = 3
     retry_base: float = 0.5  # seconds; doubles each attempt, plus jitter
-    probe: bool = True  # pre-flight: connect to every device read-only first
     max_unreachable: int = 0  # pre-flight gate
-    dry_run: bool = False
 
     def __post_init__(self) -> None:
         # Fewer than one attempt would mean no device is ever read.
@@ -75,6 +69,11 @@ def _error_fields(network_error: NetworkError) -> dict:
         "permanent": network_error.permanent,
         "message": str(network_error),
     }
+
+
+def _new_run_id() -> str:
+    """A run id that sorts by start time: run-YYYYMMDD-HHMMSS-<6 hex>."""
+    return f"run-{now():%Y%m%d-%H%M%S}-{uuid.uuid4().hex[:6]}"
 
 
 def _final_status(summary: dict, otherwise: RunStatus) -> RunStatus:
@@ -122,7 +121,7 @@ class Rollout:
             await session.close()
             raise
 
-    async def _read(
+    async def read_config(
         self, device: Device, audit: Audit, retry_count: dict[str, int]
     ) -> tuple[Session, list[str]]:
         """Connect and read the config. Read-only, so transient errors are retried."""
@@ -167,115 +166,97 @@ class Rollout:
             **error_field,
         )
 
-    # ---- pre-flight -----------------------------------------------------------
-
-    async def preflight(
-        self, policy: Policy, devices: list[Device], audit: Audit
-    ) -> dict[str, Any]:
-        """Check the policy, then read every device: which need the change, and which fail."""
-        report: dict[str, Any] = {
-            "problems": validate_policy(policy),
-            "needs_change": [],
-            "compliant": [],
-            "unreachable": {},
-            "auth_failed": {},
-        }
-        for platform in sorted({device.platform for device in devices}):
-            if platform not in SESSION_CLASSES:
-                report["problems"].append(f"no driver for platform {platform}")
-            else:
-                report["problems"] += lint(render(policy, platform), platform)
-        if report["problems"] or not self.options.probe:
-            return report
-
-        semaphore = asyncio.Semaphore(self.options.concurrency)
-
-        async def probe(device: Device) -> None:
-            async with semaphore:
-                try:
-                    session, live = await self._read(device, audit, {})
-                    await session.close()
-                except NetworkError as network_error:
-                    bucket = "auth_failed" if network_error.permanent else "unreachable"
-                    report[bucket][device.name] = str(network_error)
-                    return
-                plan = plan_change(
-                    live, render(policy, device.platform), scope(policy, device.platform)
-                )
-                report["compliant" if plan.empty else "needs_change"].append(device.name)
-
-        await asyncio.gather(*(probe(device) for device in devices))
-        report["needs_change"].sort()
-        report["compliant"].sort()
-        return report
-
-    def _gate(self, report: dict) -> list[str]:
-        reasons = list(report["problems"])
-        if report["auth_failed"]:
-            reasons.append(f"authentication fails on {sorted(report['auth_failed'])}")
-        if len(report["unreachable"]) > self.options.max_unreachable:
-            reasons.append(
-                f"{len(report['unreachable'])} device(s) unreachable "
-                f"(allowed {self.options.max_unreachable}): "
-                f"{sorted(report['unreachable'])[:10]}"
-            )
-        return reasons
-
-    # ---- entry points ---------------------------------------------------------
-
-    async def apply(self, policy_id: str, device_names: list[str] | None = None) -> str:
-        """Pre-flight, then roll the policy out. Returns the run id."""
+    async def _policy_and_devices(
+        self, policy_id: str, device_names: list[str] | None
+    ) -> tuple[Policy, list[Device]]:
+        """The policy and the active devices a new run covers, from the source of truth."""
         policy = await self.store.policy(policy_id)
         if policy is None:
             raise ValueError(f"no policy {policy_id!r} in the source of truth")
         devices = [device for device in await self.store.devices(device_names) if device.active]
         if device_names and (missing := set(device_names) - {device.name for device in devices}):
             raise ValueError(f"not in inventory or not active: {sorted(missing)}")
+        return policy, devices
 
-        run_id = f"run-{now():%Y%m%d-%H%M%S}-{uuid.uuid4().hex[:6]}"
+    async def _start_run(
+        self, run_id: str, policy: Policy, devices: list[Device], audit: Audit
+    ) -> PreflightReport:
+        """Record a new run, then pre-flight it. `plan` and `apply` both begin here."""
+        await self.store.create_run(
+            {
+                "_id": run_id,
+                "policy_id": policy.id,
+                "status": RunStatus.PREFLIGHT.value,
+                "created_at": now(),
+                "devices": len(devices),
+                "options": asdict(self.options),
+            }
+        )
+        await audit.emit(
+            "run_started",
+            policy=policy.id,
+            devices=len(devices),
+            options=asdict(self.options),
+        )
+        report = await run_preflight(
+            policy,
+            devices,
+            audit,
+            self.read_config,
+            concurrency=self.options.concurrency,
+        )
+        await self.store.update_run(run_id, preflight=report.as_dict())
+        await audit.emit("preflight", **report.counts())
+        return report
+
+    async def _abort(self, run_id: str, reasons: list[str], audit: Audit) -> None:
+        """End a run that failed pre-flight. No device was touched."""
+        await self.store.update_run(
+            run_id, status=RunStatus.ABORTED.value, finished_at=now(), abort_reasons=reasons
+        )
+        await audit.emit("run_aborted", reasons=reasons)
+
+    # ---- entry points ---------------------------------------------------------
+
+    async def plan(self, policy_id: str, device_names: list[str] | None = None) -> str:
+        """Pre-flight only: record what a rollout would change, and change nothing.
+
+        Returns the run id. The run ends PLANNED, or ABORTED if pre-flight fails.
+        """
+        policy, devices = await self._policy_and_devices(policy_id, device_names)
+        run_id = _new_run_id()
         audit = Audit(self.store, run_id)
         await self._acquire_lock(audit, force=False)
         try:
-            await self.store.create_run(
-                {
-                    "_id": run_id,
-                    "policy_id": policy_id,
-                    "status": RunStatus.PREFLIGHT.value,
-                    "created_at": now(),
-                    "devices": len(devices),
-                    "options": asdict(self.options),
-                }
-            )
-            await audit.emit(
-                "run_started",
-                policy=policy_id,
-                devices=len(devices),
-                options=asdict(self.options),
-            )
-
-            report = await self.preflight(policy, devices, audit)
-            counts: PreflightCounts = {
-                "problems": len(report["problems"]),
-                "needs_change": len(report["needs_change"]),
-                "compliant": len(report["compliant"]),
-                "unreachable": len(report["unreachable"]),
-                "auth_failed": len(report["auth_failed"]),
-            }
-            await self.store.update_run(run_id, preflight=report)
-            await audit.emit("preflight", **counts)
-            if reasons := self._gate(report):
-                await self.store.update_run(
-                    run_id, status=RunStatus.ABORTED.value, finished_at=now(), abort_reasons=reasons
-                )
-                await audit.emit("run_aborted", reasons=reasons)
-                return run_id
-            if self.options.dry_run:
+            report = await self._start_run(run_id, policy, devices, audit)
+            if reasons := report.abort_reasons(self.options.max_unreachable):
+                await self._abort(run_id, reasons, audit)
+            else:
                 await self.store.update_run(
                     run_id, status=RunStatus.PLANNED.value, finished_at=now()
                 )
-                await audit.emit("run_planned", **counts)
+                await audit.emit("run_planned", **report.counts())
+        finally:
+            await self.store.release_lock(LOCK, self.lock_owner)
+        return run_id
+
+    async def apply(self, policy_id: str, device_names: list[str] | None = None) -> str:
+        """Pre-flight, then roll the policy out. Returns the run id."""
+        # 1. What to apply, and to which devices.
+        policy, devices = await self._policy_and_devices(policy_id, device_names)
+
+        # 2. Take the lock.
+        run_id = _new_run_id()
+        audit = Audit(self.store, run_id)
+        await self._acquire_lock(audit, force=False)
+        try:
+            # 3. Record the run and pre-flight it. A run that fails stops here, untouched.
+            report = await self._start_run(run_id, policy, devices, audit)
+            if reasons := report.abort_reasons(self.options.max_unreachable):
+                await self._abort(run_id, reasons, audit)
                 return run_id
 
+            # 4. Roll out: canary wave, then the main wave.
             await self.store.create_device_runs(run_id, devices)
             await self.store.update_run(run_id, status=RunStatus.RUNNING.value)
             await self._execute(run_id, policy, devices, audit)
@@ -460,7 +441,7 @@ class Rollout:
 
         # 1. Read-only phase. Retrying here cannot hurt anything.
         try:
-            session, snapshot = await self._read(device, audit, retry_count)
+            session, snapshot = await self.read_config(device, audit, retry_count)
         except NetworkError as network_error:
             await self._unreachable(
                 audit, run_id, device, network_error, retry_count, elapsed_ms(), breaker
@@ -596,7 +577,7 @@ class Rollout:
             )
         try:
             # A fresh session: the old one may be dead.
-            session, live = await self._read(device, audit, {})
+            session, live = await self.read_config(device, audit, {})
             try:
                 if set(live) == set(snapshot):
                     detail = (
@@ -643,7 +624,7 @@ class Rollout:
         state = State(device_run["state"])
         snapshot = device_run["snapshot"]
         try:
-            session, live = await self._read(device, audit, {})
+            session, live = await self.read_config(device, audit, {})
         except NetworkError as network_error:
             await audit.emit(
                 "alert",

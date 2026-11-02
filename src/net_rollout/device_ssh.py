@@ -12,7 +12,7 @@ from typing import Self
 import asyncssh
 
 from net_rollout.errors import CommandRejected, CommandTimeout, NetworkError, classify
-from net_rollout.models import Device
+from net_rollout.source_of_truth import Device
 
 
 class Session:

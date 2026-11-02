@@ -5,16 +5,16 @@ for each phase of `apply`.
 
 ## Phase 1: pre-flight creates 500 tasks, and 20 of them can work at once
 
-`src/net_rollout/rollout.py`, `Rollout.preflight`:
+`src/net_rollout/preflight.py`, `run_preflight`:
 
 ```python
-semaphore = asyncio.Semaphore(self.options.concurrency)    # 20
+semaphore = asyncio.Semaphore(concurrency)    # 20
 
-async def probe(device):
+async def check_device(device):
     async with semaphore:    # wait here until one of the 20 slots is free
         ...connect, read config, diff...
 
-await asyncio.gather(*(probe(device) for device in devices))   # 500 coroutines at once
+await asyncio.gather(*(check_device(device) for device in devices))   # 500 coroutines at once
 ```
 
 `gather` creates **500 tasks** at once, one per device. Each task must get a slot
@@ -82,7 +82,7 @@ device 341 with about 360 devices done.
 
 | Phase | Tasks created | Doing work at once |
 |---|---|---|
-| Pre-flight probe | 500 (one per device) | at most 20 (semaphore) |
+| Pre-flight scan | 500 (one per device) | at most 20 (semaphore) |
 | Canary wave | 1 worker | 1 device (5 in total, one after another) |
 | Main wave | 20 workers | at most 20 devices |
 | `rollback <run>` (operator) | one per changed device | at most 20 (semaphore) |

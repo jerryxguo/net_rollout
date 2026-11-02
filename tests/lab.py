@@ -6,8 +6,8 @@ from dataclasses import dataclass
 from net_lab.device import Device as LabDevice
 from net_lab.server import STATS, build_lab, start_lab
 from net_rollout.device_ssh import session_for
-from net_rollout.models import Device, Policy
 from net_rollout.rollout import Options, Rollout
+from net_rollout.source_of_truth import Device, Policy
 from tests.memory_store import MemoryStore
 
 INITIAL = ["198.51.100.0/24", "192.0.2.0/24"]

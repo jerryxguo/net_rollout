@@ -9,12 +9,18 @@ the examples come from changes made in this codebase.
   it, simplify it, even if that makes it a few lines longer.
 - **No decorator factories, closures over closures, or functions that build functions**
   when a plain function or a loop does the job. A method should be defined where it is
-  read: `Rollout._read` is a normal method with its retry loop inside it, not a
+  read: `Rollout.read_config` is a normal method with its retry loop inside it, not a
   `with_retry(attempt, on_retry=...)` helper fed two closures.
 - **Prefer an explicit loop to a helper that hides it**, when the loop is used in one
   place. Extract a helper only when two or more callers really share it.
 - **One function, one job.** Split a function that switches over several cases with a
   different body each.
+- **Separate concerns; don't multiplex them with a flag.** When a boolean makes one
+  function serve two concerns (do the whole job, or stop halfway, or do something else),
+  write one function per concern and share the common steps through small helpers:
+  `apply` with `Options.dry_run` became `Rollout.plan` and `Rollout.apply`, which both
+  start with `_start_run`; the preflight stage no longer takes a flag to skip its
+  read-only scan. A parameter that only changes one detail of the same job is fine.
 - **No copy-paste twins.** Two functions that walk the same structure differently become
   one function with a parameter. Shared logic lives once: both stores compute
   percentiles with `duration_percentiles`.
@@ -30,7 +36,8 @@ the examples come from changes made in this codebase.
   `net_rollout`, `net_lab`, `config_diff.py`.
 - **Name modules after what they do or what they talk to**, not after a pattern:
   `device_ssh.py` (not `drivers.py`), `mongodb.py` (not `store.py`), `rollout.py`
-  (not `engine.py`). Test files follow the module: `test_mongodb.py`,
+  (not `engine.py`), `source_of_truth.py` and `state_machine.py` (not one `models.py`),
+  `backoff.py` (not `retry.py`). Test files follow the module: `test_mongodb.py`,
   `test_config_diff.py`.
 - **Name exception variables after the error**: `except NetworkError as network_error`,
   `except ValueError as prefix_error`. Never `e` or `err` in new code.

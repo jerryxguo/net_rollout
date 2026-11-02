@@ -2,7 +2,7 @@ import pytest
 
 from net_rollout.config_diff import commands, plan_change, plan_restore, recovery_action, verify
 from net_rollout.intent import render, scope
-from net_rollout.models import Policy
+from net_rollout.source_of_truth import Policy
 
 POLICY = Policy("p", "PL-EDGE", ("198.51.100.0/24", "203.0.113.0/24", "100.64.10.0/24"))
 SCOPE = scope(POLICY, "ios")
